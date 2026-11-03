@@ -69,8 +69,8 @@ class AlteraQuartusToolchain(GenericToolchain):
     # Qsys Systems (Platform Designer) -------------------------------------------------------------
 
     def add_qsys_system(self, name, tcl):
-        # Register a Platform Designer system to be generated from Tcl at build time (Pro flow).
-        # Used by the Agilex HPS CPU to generate the HPS (+ optional HPS-EMIF) system.
+        # Register a Platform Designer system to be generated from Tcl at build time (Pro and
+        # Standard flows). Used by the Agilex HPS CPU to generate the HPS (+ optional HPS-EMIF) system.
         assert name not in self.qsys_systems
         self.qsys_systems[name] = tcl
 
@@ -219,10 +219,14 @@ class AlteraQuartusToolchain(GenericToolchain):
             file_ext = os.path.splitext(filename)[1][1:].upper()
             qsf.append(f"set_global_assignment -name {file_ext}_FILE " + filename.replace("\\", "/"))
 
-        # Add Qsys systems (generated from Tcl at build time, see build_script).
+        # Add Qsys systems (generated from Tcl at build time, see build_script). The Pro flow takes
+        # the .qsys, the Standard flow the .qip of the system generated into <name>/ before synthesis.
         for name, tcl in self.qsys_systems.items():
             tools.write_to_file(f"{name}.tcl", "\n".join(tcl))
-            qsf.append(f"set_global_assignment -name QSYS_FILE {name}.qsys")
+            if self._synth_tool == "quartus_syn":
+                qsf.append(f"set_global_assignment -name QSYS_FILE {name}.qsys")
+            else:
+                qsf.append(f"set_global_assignment -name QIP_FILE {name}/synthesis/{name}.qip")
 
         # Add include paths
         for path in self.platform.verilog_include_paths:
@@ -262,15 +266,16 @@ class AlteraQuartusToolchain(GenericToolchain):
             script_contents += "set -e -u -x -o pipefail\n"
             fail_stmt = ""
 
-        # IP Generation (Pro flow only): generate LiteX Platform Designer systems before synthesis.
-        # The Standard flow (quartus_map) does not use Qsys systems and is left untouched; user IPs
-        # added via platform.add_ip() are expected to be pre-generated (as done historically).
+        # IP Generation: generate LiteX Platform Designer systems before synthesis. User IPs added
+        # via platform.add_ip() are expected to be pre-generated (as done historically).
         # (qsys-script/qsys-generate are resolved when the script runs, like the other Quartus tools.)
-        if (self._synth_tool == "quartus_syn") and len(self.qsys_systems):
-            for name in self.qsys_systems.keys():
-                # Tcl -> .qsys, then .qsys -> synthesis Verilog.
-                script_contents += f"qsys-script --script={name}.tcl{fail_stmt}\n"
+        for name in self.qsys_systems.keys():
+            # Tcl -> .qsys, then .qsys -> synthesis Verilog.
+            script_contents += f"qsys-script --script={name}.tcl{fail_stmt}\n"
+            if self._synth_tool == "quartus_syn":
                 script_contents += f"qsys-generate {name}.qsys --synthesis=VERILOG{fail_stmt}\n"
+            else:
+                script_contents += f"qsys-generate {name}.qsys --synthesis=VERILOG --output-directory={name}{fail_stmt}\n"
 
         script_contents += """
 {synth_tool} --read_settings_files=on  --write_settings_files=off {build_name} -c {build_name}{fail_stmt}

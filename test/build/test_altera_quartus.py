@@ -1,10 +1,33 @@
+import os
+import tempfile
 import unittest
 from unittest import mock
 
-from migen import Memory
+from migen import ClockDomain, Memory, Module
 from migen.fhdl.structure import _Fragment
 
+from litex.build.generic_platform import Pins
+from litex.build.altera import AlteraPlatform
 from litex.build.altera.quartus import AlteraQuartusToolchain, _use_logic_style_on_small_async_read_memories
+
+
+def _build_files(synth_tool="quartus_map", qsys=True):
+    platform = AlteraPlatform("5SGSMD5K1F40C1", [("clk", 0, Pins("M23")), ("led", 0, Pins("A11"))])
+    dut      = Module()
+    dut.clock_domains.cd_sys = ClockDomain()
+    led = platform.request("led")
+    dut.comb += dut.cd_sys.clk.eq(platform.request("clk"))
+    dut.sync += led.eq(~led)
+    if qsys:
+        platform.toolchain.add_qsys_system("ipsys", ["package require qsys", "create_system ipsys"])
+    with tempfile.TemporaryDirectory() as build_dir:
+        platform.build(dut, build_dir=build_dir, build_name="top", run=False, synth_tool=synth_tool)
+        with open(os.path.join(build_dir, "top.qsf")) as f:
+            qsf = f.read()
+        with open(os.path.join(build_dir, "build_top.sh")) as f:
+            script = f.read()
+        qsys_tcl = os.path.exists(os.path.join(build_dir, "ipsys.tcl"))
+    return qsf, script, qsys_tcl
 
 
 def _memory_fragment(depth=8, async_read=True, attr=None):
@@ -54,6 +77,29 @@ class TestAlteraQuartus(unittest.TestCase):
         _use_logic_style_on_small_async_read_memories(fragment)
 
         self.assertEqual({("ramstyle", "MLAB")}, memory.attr)
+
+    def test_standard_flow_generates_qsys_systems_before_synthesis(self):
+        qsf, script, qsys_tcl = _build_files(synth_tool="quartus_map")
+
+        self.assertTrue(qsys_tcl)
+        self.assertIn("set_global_assignment -name QIP_FILE ipsys/synthesis/ipsys.qip", qsf)
+        self.assertNotIn("QSYS_FILE", qsf)
+        script_lines = script.splitlines()
+        generate = script_lines.index("qsys-generate ipsys.qsys --synthesis=VERILOG --output-directory=ipsys")
+        self.assertEqual("qsys-script --script=ipsys.tcl", script_lines[generate - 1])
+        self.assertLess(generate, next(i for i, l in enumerate(script_lines) if l.startswith("quartus_map")))
+
+    def test_pro_flow_keeps_qsys_file(self):
+        qsf, script, _ = _build_files(synth_tool="quartus_syn")
+
+        self.assertIn("set_global_assignment -name QSYS_FILE ipsys.qsys", qsf)
+        self.assertIn("qsys-generate ipsys.qsys --synthesis=VERILOG\n", script)
+
+    def test_no_qsys_system_runs_no_platform_designer(self):
+        _, script, qsys_tcl = _build_files(qsys=False)
+
+        self.assertFalse(qsys_tcl)
+        self.assertNotIn("qsys-", script)
 
 
 if __name__ == "__main__":
