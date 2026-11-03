@@ -64,6 +64,7 @@ class AlteraQuartusToolchain(GenericToolchain):
         self.additional_qsf_commands = []
         self.cst                     = []
         self.qsys_systems            = {} # Platform Designer systems generated at build time (name: Tcl).
+        self.pre_fit_commands        = [] # Shell commands run between synthesis and fit ({build_name} is replaced).
         self.ip_dir                  = _get_quartus_ip_dir(self._synth_tool)
 
     # Qsys Systems (Platform Designer) -------------------------------------------------------------
@@ -277,9 +278,16 @@ class AlteraQuartusToolchain(GenericToolchain):
             else:
                 script_contents += f"qsys-generate {name}.qsys --synthesis=VERILOG --output-directory={name}{fail_stmt}\n"
 
+        # Commands between synthesis and fit (ex: Intel's EMIF pin assignment scripts, which need the
+        # synthesized netlist), with {build_name} replaced. The fitter then reads the settings again
+        # to apply what they assign.
+        pre_fit_commands = "".join(
+            command.format(build_name=build_name) + fail_stmt + "\n" for command in self.pre_fit_commands)
+        fit_settings     = "on" if self.pre_fit_commands else "off"
+
         script_contents += """
 {synth_tool} --read_settings_files=on  --write_settings_files=off {build_name} -c {build_name}{fail_stmt}
-quartus_fit --read_settings_files=off --write_settings_files=off {build_name} -c {build_name}{fail_stmt}
+{pre_fit_commands}quartus_fit --read_settings_files={fit_settings} --write_settings_files=off {build_name} -c {build_name}{fail_stmt}
 quartus_asm --read_settings_files=off --write_settings_files=off {build_name} -c {build_name}{fail_stmt}
 quartus_sta {build_name} -c {build_name}{fail_stmt}"""
 
@@ -313,7 +321,14 @@ then
     {conv_tool} -c -q \"12.0MHz\" -g 3.3 -n p {build_name}.sof {build_name}.svf
 fi
 """
-        script_contents = script_contents.format(build_name=build_name, synth_tool=self._synth_tool, conv_tool=self._conv_tool, fail_stmt=fail_stmt)
+        script_contents = script_contents.format(
+            build_name       = build_name,
+            synth_tool       = self._synth_tool,
+            conv_tool        = self._conv_tool,
+            fail_stmt        = fail_stmt,
+            pre_fit_commands = pre_fit_commands,
+            fit_settings     = fit_settings,
+        )
         tools.write_to_file(script_file, script_contents, force_unix=True)
 
         return script_file

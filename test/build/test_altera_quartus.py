@@ -11,7 +11,7 @@ from litex.build.altera import AlteraPlatform
 from litex.build.altera.quartus import AlteraQuartusToolchain, _use_logic_style_on_small_async_read_memories
 
 
-def _build_files(synth_tool="quartus_map", qsys=True):
+def _build_files(synth_tool="quartus_map", qsys=True, pre_fit_commands=()):
     platform = AlteraPlatform("5SGSMD5K1F40C1", [("clk", 0, Pins("M23")), ("led", 0, Pins("A11"))])
     dut      = Module()
     dut.clock_domains.cd_sys = ClockDomain()
@@ -20,6 +20,7 @@ def _build_files(synth_tool="quartus_map", qsys=True):
     dut.sync += led.eq(~led)
     if qsys:
         platform.toolchain.add_qsys_system("ipsys", ["package require qsys", "create_system ipsys"])
+    platform.toolchain.pre_fit_commands += list(pre_fit_commands)
     with tempfile.TemporaryDirectory() as build_dir:
         platform.build(dut, build_dir=build_dir, build_name="top", run=False, synth_tool=synth_tool)
         with open(os.path.join(build_dir, "top.qsf")) as f:
@@ -100,6 +101,20 @@ class TestAlteraQuartus(unittest.TestCase):
 
         self.assertFalse(qsys_tcl)
         self.assertNotIn("qsys-", script)
+
+    def test_pre_fit_commands_run_between_synthesis_and_fit(self):
+        _, script, _ = _build_files(pre_fit_commands=["quartus_sta -t pins.tcl {build_name}"])
+
+        lines = [l for l in script.splitlines() if l.startswith("quartus_")]
+        self.assertTrue(lines[0].startswith("quartus_map"))
+        self.assertEqual("quartus_sta -t pins.tcl top", lines[1])
+        # The fitter reads the settings again to apply what the commands assigned.
+        self.assertTrue(lines[2].startswith("quartus_fit --read_settings_files=on "))
+
+    def test_fit_uses_synthesis_settings_without_pre_fit_commands(self):
+        _, script, _ = _build_files()
+
+        self.assertIn("quartus_fit --read_settings_files=off ", script)
 
 
 if __name__ == "__main__":
